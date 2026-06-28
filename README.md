@@ -1,163 +1,162 @@
-# 🧩 AI Puzzle - Orsem b yeddek w 7el l'puzzle!
+# 🧩 AI Puzzle by Mayouch — Hand Gesture Controlled Puzzle Game
 
-![React](https://img.shields.io/badge/React-20232A?style=flat&logo=react&logoColor=61DAFB)
-![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=flat&logo=typescript&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite-646CFF?style=flat&logo=vite&logoColor=white)
-![MediaPipe](https://img.shields.io/badge/MediaPipe-FF6F00?style=flat&logo=google&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-green.svg)
-
-> Tansech follow instagram (@y3shiri) XD
-
-Game tkhalik t7el puzzle 3x3 b yeddek fl hwe ! Testa3mel AI bch teta3ref idik w t7el l'puzzle b sob3ek.
+> Real-time AI puzzle game controlled by hand gestures | Built by **May Jomni** — Engineering Student at ENSTAB 🇹🇳
 
 ---
 
-## 🎮 Chnouwa tnajem ta3mel
+## 📌 Project Origin & My Contributions
 
-| Gesture | Chnouwa ta3mel |
-|---------|----------------|
-| 🖐️ 2 idik | Tphot l'puzzle (Scanning Mode) |
-| ☝️ Pinch (sob3ek + index) | Takhtar w tbaddel l puzzle (Playing Mode) |
-| ✊ Idek msakra | Reset l'puzzle (1.5 secondes) |
+This project started from a base puzzle script cloned from [@ihebaln](https://github.com/ihebaln) / [@y3shiri](https://github.com/y3shiri).
 
-### 🖐️ Thot l'puzzle
-Warri idik el 2 w farred sob3ek bch yotl3 rectangle akhdhar, w akbes b idik el 2 bch tphot l'puzzle
+### 🔵 What the original project had:
+- Basic image puzzle with drag & drop
+- Simple 3x3 grid
+- Basic display
 
-### 🧩 T7el l'puzzle
-B zouz swebe3 takhtar w thawel les puzzles
+### 🟢 What I added and built:
 
-### ✊ Reset
-Saker yeddek 1.5 secondes bch t3awed l'puzzle
-
-### ⏱️ Timer
-Y7seblak l'wa9t eli t7el fih l'puzzle
+| Feature | Description |
+|---------|-------------|
+| 🌸 Full Rebranding | Personalized UI with custom colors and identity |
+| ✋ Hand Gesture Control | Pinch fingers to select and swap tiles via webcam |
+| ⏱️ Live Timer | Tracks how long you take to solve the puzzle |
+| 🔢 Move Counter | Counts every tile swap |
+| 🎉 Victory Modal | Custom celebration screen with stats on completion |
+| 🖼️ Image Upload | Upload any image (jpg, png, webp) as puzzle |
+| 🔍 Reference Preview | Shows the original image while playing |
+| 🟢 AI Status Indicator | Shows when MediaPipe hand tracking is ready |
+| 🔀 Shuffle Button | Reshuffle tiles at any time |
+| 🖱️ Click + Pinch | Play with mouse clicks OR hand gestures |
 
 ---
 
-## 🛠️ Technologies eli sta3melna
+## 🚀 What This Project Does
 
-| Technology | Role |
-|------------|------|
-| **React** | UI Framework |
-| **TypeScript** | Type Safety |
-| **Vite** | Build Tool |
-| **MediaPipe** | Hand Tracking AI |
-| **Tailwind CSS** | Styling |
+AI Puzzle by Mayouch is an interactive image puzzle game where you can:
+- Upload **any image** and it becomes a 3x3 sliding puzzle
+- Solve it by **clicking tiles** OR using **hand pinch gestures** via webcam
+- Track your **time and moves** in real-time
+- See a **victory screen** with your final score when solved
+
+---
+
+## 🛠️ Technologies Used
+
+- **TypeScript + React** — UI and game logic
+- **Vite** — Fast development build tool
+- **MediaPipe Tasks Vision** — AI hand landmark detection
+- **Tailwind CSS** — Styling and layout
+- **WebRTC** — Webcam access
 
 ---
 
 ## 📦 Installation
 
-### 1. Clone l'projet
 ```bash
-git clone https://github.com/ihebaln/ai-puzzle-by-y3shiri.git
-cd ai-puzzle-by-y3shiri
-```
-
-### 2. Installi l'packages
-```bash
+git clone https://github.com/MayJomni/AI-Puzzle-Mayouch.git
+cd AI-Puzzle-Mayouch
 npm install
-```
-
-### 3. cmd besh tkhadem l'app
-```bash
 npm run dev
 ```
 
-### 4. 7el fel browser
+Then open in your browser:
 ```
 http://localhost:3000
 ```
 
 ---
 
-## 🏗️ Build for Production
+## ▶️ How to Play
+
+### With Mouse / Click:
+1. Upload any image
+2. Click a tile to select it (highlighted in green)
+3. Click another tile to swap them
+4. Solve the puzzle!
+
+### With Hand Gestures (AI Mode):
+1. Allow webcam access
+2. Wait for **🟢 Hand AI active**
+3. **Pinch** your thumb and index finger over a tile to select it
+4. **Pinch** again on another tile to swap
+
+---
+
+## 🎮 Controls
+
+| Input | Action |
+|-------|--------|
+| Click tile | Select / swap tile |
+| Pinch gesture | Select / swap tile via webcam |
+| Shuffle button | Reshuffle all tiles |
+| New image | Upload a different image |
+
+---
+
+## 🧠 How It Works
+
+```
+Image Upload
+↓
+Split into 3x3 grid tiles
+↓
+Shuffle tiles randomly
+↓
+┌──────────────────────────────────┐
+│  Mouse Click  │  Hand Gesture   │
+│  Selection    │  Pinch via AI   │
+└──────────────────────────────────┘
+↓
+Tile Swap + Move Counter + Timer
+↓
+Check if Solved → Victory Screen
+```
+
+---
+
+## 📊 Game Stats Tracked
+
+| Stat | Description |
+|------|-------------|
+| ⏱️ Time | Total time to solve in MM:SS |
+| 🔢 Moves | Number of tile swaps made |
+
+---
+
+## 🖼️ Supported Image Formats
+
+- JPG / JPEG
+- PNG
+- WebP
+
+---
+
+## 👩‍💻 About Me
+
+**May Jomni** — Final Year Engineering Student at **ENSTAB**
+(École Nationale des Sciences et Technologies Avancées de Borj Cédria, Université de Carthage)
+
+- 🎓 Specialization: Digitalisation & Data Analysis (DAD)
+- 🤖 Interests: AI, Computer Vision, Green Tech, Entrepreneurship
+- 🏆 3rd Place — PEEC National Competition @ ENSTAB
+- 📜 INNORPI Registered Invention (SonoVolt Tech)
+- 🔗 GitHub: [github.com/MayJomni](https://github.com/MayJomni)
+
+---
+
+## 🚀 Push to GitHub
 
 ```bash
-npm run build
-npm run preview
+git init
+git add .
+git commit -m "AI Puzzle by Mayouch - Hand gesture puzzle game"
+git branch -M main
+git remote add origin https://github.com/MayJomni/AI-Puzzle-Mayouch.git
+git push -u origin main --force
 ```
 
 ---
 
-## 📂 Structure l'projet
+⭐ If you find this fun, give it a star!
 
-```
-live-puzzle/
-├── src/
-│   ├── App.tsx          # Logique l'game w l'UI
-│   └── main.tsx         # Point d'entrée React
-├── index.html           # HTML mta3 l'app
-├── package.json         # Packages mta3 l'projet
-├── vite.config.ts       # Configuration Vite
-├── tsconfig.json        # Configuration TypeScript
-└── README.md            # Ce fichier
-```
-
-
-## ⭐ Show Your Support
-
-If you like this project, give it a ⭐ on GitHub!
-
----
-
-**Made with ❤️ by y3shiri**
-
----
-
----
-
-
-## 🇬🇧 English Version
-
-### 🎮 About The Game
-
-**AI Puzzle** is a 3x3 sliding puzzle game that uses your webcam and AI hand tracking to detect gestures. No mouse, no keyboard, no touch needed - just your hands!
-
-### ✨ Features
-
-- **Hand Gesture Control** - Use your hands to play the game
-- **AI Hand Tracking** - Powered by MediaPipe for real-time hand detection
-- **Two-Hand Capture** - Frame the puzzle with both hands, pinch to capture
-- **Drag & Drop** - Pinch to pick up tiles, drag to swap positions
-- **Fist Reset** - Hold a fist for 1.5 seconds to reset the puzzle
-- **Timer** - Track your solving time
-- **Clean UI** - Glassmorphism design with smooth animations
-- **No Database** - Pure local gameplay, no sign-up required
-
-### 🎯 How To Play
-
-#### Phase 1: Capture
-1. Show **two hands** to the camera
-2. **Spread your fingers** (thumbs and index fingers apart)
-3. A **green rectangle** will appear around the frame
-4. **Pinch both hands** (touch thumb to index finger) to capture the puzzle
-
-#### Phase 2: Solve
-1. **Pinch** (thumb + index finger) on a tile to pick it up
-2. **Drag** your hand to move the tile
-3. **Release pinch** to drop the tile and swap positions
-4. **Hold a fist** for 1.5 seconds to reset the puzzle
-
-### 🛠️ Technologies Used
-
-- **React** - UI Framework
-- **TypeScript** - Type Safety
-- **Vite** - Build Tool
-- **MediaPipe** - Hand Tracking AI
-- **Tailwind CSS** - Styling (via CDN)
-
-### 📦 Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/your-username/ai-puzzle.git
-cd ai-puzzle
-
-# Install dependencies
-npm install
-
-# Run the development server
-npm run dev
-
-Made with ❤️ by y3shiri
+*Made with 🌸 by May Jomni · ENSTAB 🇹🇳*

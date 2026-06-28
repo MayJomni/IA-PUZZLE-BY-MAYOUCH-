@@ -1,686 +1,374 @@
-// ── IMPORTS ──────────────────────────────────────────────────────
-import { useEffect, useRef, useState, useCallback } from 'react'; // React hooks for state and lifecycle
-import { FilesetResolver, HandLandmarker, DrawingUtils } from '@mediapipe/tasks-vision'; // MediaPipe AI for hand tracking
-import { Loader2, RotateCcw, Trophy, Hand, Timer, RotateCw } from 'lucide-react'; // Icon components
+// ── IMPORTS ────────────────────────────────────────────────────────────────────
+import { useEffect, useRef, useState, useCallback } from 'react';
+// React hooks for state and lifecycle
+import { FilesetResolver, HandLandmarker, DrawingUtils } from '@mediapipe/tasks-vision';
+// MediaPipe AI for hand tracking
 
-// ── CONSTANTS ──────────────────────────────────────────────────
-const PINCH_THRESHOLD = 0.05; // How close thumb and index must be to detect a pinch (0-1)
-const FRAME_THRESHOLD = 0.1; // Minimum distance between hands to detect a frame gesture
-const RESET_DWELL_MS = 1500; // How long to hold fist to reset (1.5 seconds)
-const ROWS = 3; // Number of rows in the puzzle grid
-const COLS = 3; // Number of columns in the puzzle grid
-
-// ── TYPES ──────────────────────────────────────────────────────
+// ── TYPES ──────────────────────────────────────────────────────────────────────
 interface Tile {
-  id: number; // Unique ID for each tile (0-8)
-  origX: number; // Original X position in the grid (where it should be)
-  origY: number; // Original Y position in the grid (where it should be)
-  currentX: number; // Current X position (where it is now)
-  currentY: number; // Current Y position (where it is now)
+  id: number;
+  currentIndex: number;
+  correctIndex: number;
 }
 
-type GameState = 'SCANNING' | 'PLAYING' | 'SOLVED'; // Three possible states of the game
+// ── CONSTANTS ──────────────────────────────────────────────────────────────────
+const GRID = 3; // 3x3 puzzle
+const TOTAL = GRID * GRID;
 
-// ── UTILITY FUNCTIONS ──────────────────────────────────────────
-
-// Generates a shuffled puzzle state (scrambles the tiles)
-function generatePuzzleState(cols: number, rows: number): Tile[] {
-  const tiles: Tile[] = [];
-  // Create tiles in correct order
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      tiles.push({ currentX: x, currentY: y, origX: x, origY: y, id: y * cols + x });
-    }
-  }
-  // Fisher-Yates shuffle algorithm (randomizes tile positions)
-  for (let i = tiles.length - 1; i > 0; i--) {
+// ── HELPERS ────────────────────────────────────────────────────────────────────
+function shuffle(tiles: Tile[]): Tile[] {
+  const arr = [...tiles];
+  for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
+    [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-  return tiles;
+  return arr.map((t, i) => ({ ...t, currentIndex: i }));
 }
 
-// Checks if all tiles are in their correct positions
-function checkWinCondition(tiles: Tile[]): boolean {
-  return tiles.every((tile, index) => tile.id === index);
+function isSolved(tiles: Tile[]): boolean {
+  return tiles.every(t => t.currentIndex === t.correctIndex);
 }
 
-// Converts milliseconds to MM:SS format
-function formatTime(ms: number): string {
-  const totalSeconds = Math.floor(ms / 1000);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
+// ── COMPONENT ──────────────────────────────────────────────────────────────────
+export default function App() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const landmarkerRef = useRef<HandLandmarker | null>(null);
+  const animFrameRef = useRef<number>(0);
 
-// Captures the current video frame as image data
-function captureFrame(video: HTMLVideoElement, width: number, height: number): ImageData {
-  const offscreen = document.createElement('canvas'); // Create temporary canvas
-  offscreen.width = width;
-  offscreen.height = height;
-  const ctx = offscreen.getContext('2d');
-  if (!ctx) throw new Error('Could not get canvas context');
-  ctx.translate(width, 0); // Flip horizontally (mirror effect)
-  ctx.scale(-1, 1);
-  ctx.drawImage(video, 0, 0, width, height); // Draw video frame to canvas
-  return ctx.getImageData(0, 0, width, height); // Return image data
-}
+  const [tiles, setTiles] = useState<Tile[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [solved, setSolved] = useState(false);
+  const [moves, setMoves] = useState(0);
+  const [image, setImage] = useState<string | null>(null);
+  const [aiReady, setAiReady] = useState(false);
+  const [pinchIndex, setPinchIndex] = useState<number | null>(null);
+  const [mode, setMode] = useState<'upload' | 'game'>('upload');
+  const [time, setTime] = useState(0);
+  const [timerActive, setTimerActive] = useState(false);
 
-// Crops the captured frame to the area between the hands
-function cropImage(imageData: ImageData, width: number, height: number, coords: { minX: number; maxX: number; minY: number; maxY: number }): HTMLCanvasElement {
-  const { minX, maxX, minY, maxY } = coords;
-  // Calculate crop coordinates (mirrored because of flip)
-  const sx = (1 - maxX) * width;
-  const sy = minY * height;
-  const sw = ((1 - minX) * width) - sx;
-  const sh = (maxY * height) - sy;
+  // ── TIMER ───────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!timerActive) return;
+    const interval = setInterval(() => setTime(t => t + 1), 1000);
+    return () => clearInterval(interval);
+  }, [timerActive]);
 
-  const cropCanvas = document.createElement('canvas'); // Create canvas for cropped image
-  cropCanvas.width = sw * 2; // Double size for better quality
-  cropCanvas.height = sh * 2;
-  const cropCtx = cropCanvas.getContext('2d');
-  
-  const tempCanvas = document.createElement('canvas'); // Temporary canvas for image data
-  tempCanvas.width = width;
-  tempCanvas.height = height;
-  tempCanvas.getContext('2d')?.putImageData(imageData, 0, 0);
-  
-  if (cropCtx) {
-    cropCtx.drawImage(tempCanvas, sx, sy, sw, sh, 0, 0, cropCanvas.width, cropCanvas.height);
+  function formatTime(s: number) {
+    const m = Math.floor(s / 60).toString().padStart(2, '0');
+    const sec = (s % 60).toString().padStart(2, '0');
+    return `${m}:${sec}`;
   }
-  
-  return cropCanvas; // Return the cropped image as a canvas
-}
 
-// ── MAIN COMPONENT ─────────────────────────────────────────────
-function App() {
-  // ── STATE ──────────────────────────────────────────────────
-  const [modelLoaded, setModelLoaded] = useState(false); // Is the AI model loaded?
-  const [cameraReady, setCameraReady] = useState(false); // Is the camera running?
-  const [gameState, setGameState] = useState<GameState>('SCANNING'); // Current game state
-  const [error, setError] = useState<string | null>(null); // Any error messages
-  const [timeElapsed, setTimeElapsed] = useState(0); // Timer in milliseconds
+  // ── INIT TILES ──────────────────────────────────────────────────────────────
+  function initTiles() {
+    const base: Tile[] = Array.from({ length: TOTAL }, (_, i) => ({
+      id: i,
+      currentIndex: i,
+      correctIndex: i,
+    }));
+    const shuffled = shuffle(base);
+    setTiles(shuffled);
+    setSelected(null);
+    setSolved(false);
+    setMoves(0);
+    setTime(0);
+    setTimerActive(true);
+  }
 
-  // ── REFS ────────────────────────────────────────────────────
-  const videoRef = useRef<HTMLVideoElement>(null); // Video element for camera feed
-  const canvasRef = useRef<HTMLCanvasElement>(null); // Canvas for rendering
-  const handLandmarkerRef = useRef<HandLandmarker | null>(null); // MediaPipe AI instance
-  const requestRef = useRef<number | null>(null); // Animation frame ID for cleanup
-  
-  const puzzleTilesRef = useRef<Tile[]>([]); // Current puzzle tile arrangement
-  const puzzleImageCanvasRef = useRef<HTMLCanvasElement | null>(null); // Cropped puzzle image
-  const gameBoardCoordsRef = useRef<{ minX: number; maxX: number; minY: number; maxY: number } | null>(null); // Board boundaries
-  
-  const smoothCursorRef = useRef<{x: number, y: number}>({x: 0, y: 0}); // Smoothed cursor position
-  const dragRef = useRef<{isDragging: boolean, tileIndex: number | null}>({ isDragging: false, tileIndex: null }); // Drag state
-  const lastPinchTimeRef = useRef<number>(0); // When the last pinch occurred (to prevent rapid triggers)
-  const lastFrameCoordsRef = useRef<{ minX: number; maxX: number; minY: number; maxY: number } | null>(null); // Last detected frame
-  const fistHoldStartRef = useRef<number | null>(null); // When fist was first detected
+  // ── IMAGE UPLOAD ─────────────────────────────────────────────────────────────
+  function handleImage(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    setImage(url);
+    setMode('game');
+    setTimeout(initTiles, 100);
+  }
 
-  // ── MEDIAPIPE INITIALIZATION ──────────────────────────────
-  useEffect(() => {
-    const initMediaPipe = async () => {
-      try {
-        console.log('Loading MediaPipe...');
-        const vision = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-        );
-        console.log('FilesetResolver loaded');
-        handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, // AI model
-            delegate: "GPU" // Use GPU for faster processing
-          },
-          runningMode: "VIDEO", // Process video frames
-          numHands: 2 // Track up to 2 hands
-        });
-        console.log('HandLandmarker created successfully!');
-        setModelLoaded(true); // Mark AI as loaded
-      } catch (err) {
-        console.error('MediaPipe error:', err);
-        setError("AI Model failed to load.");
+  // ── TILE SWAP ────────────────────────────────────────────────────────────────
+  const swapTiles = useCallback((indexA: number, indexB: number) => {
+    setTiles(prev => {
+      const next = prev.map(t => {
+        if (t.currentIndex === indexA) return { ...t, currentIndex: indexB };
+        if (t.currentIndex === indexB) return { ...t, currentIndex: indexA };
+        return t;
+      });
+      if (isSolved(next)) {
+        setSolved(true);
+        setTimerActive(false);
       }
-    };
-    initMediaPipe(); // Start loading the AI
-  }, []); // Empty dependency array = run once on mount
-
-  // ── CAMERA INITIALIZATION ──────────────────────────────────
-  useEffect(() => {
-    const startCamera = async () => {
-      if (!videoRef.current) return; // Wait for video element
-      try {
-        console.log('Starting camera...');
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } // 720p, front camera
-        });
-        videoRef.current.srcObject = stream; // Give stream to video element
-        videoRef.current.onloadedmetadata = () => {
-          videoRef.current?.play().then(() => {
-            console.log('Camera started successfully!');
-            setCameraReady(true); // Mark camera as ready
-          });
-        };
-      } catch (err) {
-        console.error('Camera error:', err);
-        setError("Camera access denied.");
-      }
-    };
-    startCamera(); // Start the camera
-  }, []); // Run once on mount
-
-  // ── TIMER ──────────────────────────────────────────────────
-  useEffect(() => {
-    let interval: number;
-    if (gameState === 'PLAYING') { // Only run timer when playing
-      const startTime = Date.now(); // When the game started
-      interval = window.setInterval(() => {
-        setTimeElapsed(Date.now() - startTime); // Update elapsed time
-      }, 100); // Update every 100ms
-    }
-    return () => clearInterval(interval); // Cleanup on unmount
-  }, [gameState]); // Re-run when game state changes
-
-  // ── RESET GAME ──────────────────────────────────────────────
-  const resetGame = () => {
-    setGameState('SCANNING'); // Go back to scanning mode
-    puzzleTilesRef.current = []; // Clear tiles
-    dragRef.current = { isDragging: false, tileIndex: null }; // Reset drag
-    gameBoardCoordsRef.current = null; // Clear board coords
-    fistHoldStartRef.current = null; // Reset fist timer
-    setTimeElapsed(0); // Reset timer
-  };
-
-  // ── RENDER PUZZLE ───────────────────────────────────────────
-  const renderPuzzleGame = useCallback((
-    ctx: CanvasRenderingContext2D, // Canvas context to draw on
-    imageSource: ImageBitmap | HTMLCanvasElement, // The puzzle image
-    tiles: Tile[], // Tile arrangement
-    cols: number, // Number of columns
-    rows: number, // Number of rows
-    destWidth: number, // Destination width
-    destHeight: number, // Destination height
-    dragInfo: { index: number, x: number, y: number } | null, // Current drag info
-    hoverIndex: number | null // Tile being hovered over
-  ) => {
-    const destTileW = destWidth / cols; // Width of each tile
-    const destTileH = destHeight / rows; // Height of each tile
-    const srcTileW = imageSource.width / cols; // Source tile width (from cropped image)
-    const srcTileH = imageSource.height / rows; // Source tile height
-
-    ctx.fillStyle = '#111'; // Dark background
-    ctx.fillRect(0, 0, destWidth, destHeight);
-
-    // Draw a single tile
-    const drawTile = (tile: Tile, dx: number, dy: number, width: number, height: number, isDragging: boolean = false) => {
-      const sx = tile.origX * srcTileW; // Source X (from original position)
-      const sy = tile.origY * srcTileH; // Source Y
-      ctx.save();
-      if (isDragging) { // If dragging, add shadow and highlight
-        ctx.shadowColor = 'rgba(0,0,0,0.5)';
-        ctx.shadowBlur = 15;
-        ctx.shadowOffsetY = 10;
-        ctx.strokeStyle = '#ccff00'; // Neon green outline
-        ctx.lineWidth = 2;
-      } else {
-        ctx.strokeStyle = '#ffffff'; // White outline
-        ctx.lineWidth = 1;
-      }
-      ctx.drawImage(imageSource, sx, sy, srcTileW, srcTileH, dx, dy, width, height); // Draw the tile piece
-      ctx.strokeRect(dx, dy, width, height); // Draw border
-      ctx.restore();
-    };
-
-    // Draw all tiles in their current positions
-    tiles.forEach((tile, currentIndex) => {
-      const drawCol = currentIndex % cols; // Column in the grid
-      const drawRow = Math.floor(currentIndex / cols); // Row in the grid
-      const dx = drawCol * destTileW;
-      const dy = drawRow * destTileH;
-
-      if (dragInfo && dragInfo.index === currentIndex) { // If this tile is being dragged
-        ctx.fillStyle = '#222'; // Dark placeholder where the tile was
-        ctx.fillRect(dx, dy, destTileW, destTileH);
-        ctx.strokeStyle = '#333';
-        ctx.strokeRect(dx, dy, destTileW, destTileH);
-      } else {
-        if (dragInfo && hoverIndex === currentIndex) { // If hovering over this tile
-          ctx.save();
-          ctx.globalAlpha = 0.5;
-          drawTile(tile, dx, dy, destTileW, destTileH); // Draw faded preview
-          ctx.fillStyle = 'rgba(204, 255, 0, 0.2)'; // Highlight
-          ctx.fillRect(dx, dy, destTileW, destTileH);
-          ctx.strokeStyle = '#ccff00';
-          ctx.lineWidth = 2;
-          ctx.strokeRect(dx, dy, destTileW, destTileH);
-          ctx.restore();
-        } else {
-          drawTile(tile, dx, dy, destTileW, destTileH); // Normal tile
-        }
-      }
+      return next;
     });
-
-    // Draw the dragged tile (floating above the board)
-    if (dragInfo) {
-      const tile = tiles[dragInfo.index];
-      const dragW = destTileW * 1.1; // Slightly larger
-      const dragH = destTileH * 1.1;
-      const dx = dragInfo.x - (dragW / 2);
-      const dy = dragInfo.y - (dragH / 2);
-      drawTile(tile, dx, dy, dragW, dragH, true);
-    }
+    setMoves(m => m + 1);
   }, []);
 
-  // ── MAIN RENDER LOOP ────────────────────────────────────────
-  const renderLoop = useCallback(() => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const landmarker = handLandmarkerRef.current;
+  // ── TILE CLICK ───────────────────────────────────────────────────────────────
+  function handleTileClick(index: number) {
+    if (solved) return;
+    if (selected === null) {
+      setSelected(index);
+    } else {
+      if (selected !== index) swapTiles(selected, index);
+      setSelected(null);
+    }
+  }
 
-    if (!video || !canvas || !cameraReady) return; // Wait for everything to be ready
+  // ── MEDIAPIPE SETUP ──────────────────────────────────────────────────────────
+  useEffect(() => {
+    async function loadAI() {
+      const vision = await FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
+      );
+      const hl = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+          delegate: 'GPU',
+        },
+        runningMode: 'VIDEO',
+        numHands: 1,
+      });
+      landmarkerRef.current = hl;
+      setAiReady(true);
+    }
+    loadAI();
+  }, []);
 
-    if (video.readyState >= 2) { // Video has enough data
-      // Match canvas size to video
-      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+  // ── WEBCAM ───────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!aiReady) return;
+    navigator.mediaDevices.getUserMedia({ video: true }).then(stream => {
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play();
       }
-      
+    });
+  }, [aiReady]);
+
+  // ── HAND TRACKING LOOP ───────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!aiReady || mode !== 'game') return;
+
+    let lastTime = 0;
+    let pinchCooldown = 0;
+
+    function detect(now: number) {
+      animFrameRef.current = requestAnimationFrame(detect);
+      if (!videoRef.current || !canvasRef.current || !landmarkerRef.current) return;
+      if (now - lastTime < 100) return;
+      lastTime = now;
+
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
       const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      
-      const width = canvas.width;
-      const height = canvas.height;
+      if (!ctx || video.readyState < 2) return;
 
-      ctx.clearRect(0, 0, width, height); // Clear the canvas
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
 
-      // ── RUN AI ON VIDEO ─────────────────────────────────
-      let results = null;
-      if (landmarker && modelLoaded) {
-        results = landmarker.detectForVideo(video, performance.now()); // Detect hands in current frame
-      }
+      const result = landmarkerRef.current.detectForVideo(video, now);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      // ── SCANNING MODE ────────────────────────────────────
-      if (gameState === 'SCANNING') {
-        // Show the camera feed (mirrored)
-        ctx.save();
-        ctx.translate(width, 0);
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, width, height);
-        ctx.restore();
+      if (result.landmarks.length > 0) {
+        const lm = result.landmarks[0];
+        const du = new DrawingUtils(ctx);
+        du.drawConnectors(lm, HandLandmarker.HAND_CONNECTIONS, {
+          color: '#ccff00',
+          lineWidth: 2,
+        });
+        du.drawLandmarks(lm, { color: '#ff0099', lineWidth: 1, radius: 3 });
 
-        let validFrame = false; // Is the frame gesture detected?
+        const thumb = lm[4];
+        const index = lm[8];
+        const dist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+        const isPinching = dist < 0.06;
 
-        // Check if two hands are forming a frame
-        if (results && results.landmarks && results.landmarks.length === 2) {
-          const h1 = results.landmarks[0]; // Hand 1
-          const h2 = results.landmarks[1]; // Hand 2
-          const d1 = Math.hypot(h1[8].x - h1[4].x, h1[8].y - h1[4].y); // Distance between thumb and index on hand 1
-          const d2 = Math.hypot(h2[8].x - h2[4].x, h2[8].y - h2[4].y); // Distance on hand 2
+        if (isPinching && pinchCooldown <= 0) {
+          const ix = index.x * canvas.width;
+          const iy = index.y * canvas.height;
 
-          // Both hands should have index and thumb far apart (forming a frame)
-          if (d1 > FRAME_THRESHOLD && d2 > FRAME_THRESHOLD) {
-            const allX = [h1[8].x, h1[4].x, h2[8].x, h2[4].x];
-            const allY = [h1[8].y, h1[4].y, h2[8].y, h2[4].y];
-            lastFrameCoordsRef.current = {
-              minX: Math.min(...allX), maxX: Math.max(...allX),
-              minY: Math.min(...allY), maxY: Math.max(...allY)
-            };
-            validFrame = true;
-          }
+          const tileSize = canvas.width / GRID;
+          const col = Math.floor((canvas.width - ix) / tileSize);
+          const row = Math.floor((iy / canvas.height) * GRID);
+          const tileIndex = row * GRID + col;
 
-          // Check for pinch gesture (thumb and index close together on both hands)
-          if (d1 < PINCH_THRESHOLD && d2 < PINCH_THRESHOLD && lastFrameCoordsRef.current) {
-            const now = Date.now();
-            if (now - lastPinchTimeRef.current > 1000) { // Prevent rapid triggering
-              lastPinchTimeRef.current = now;
-              // Capture and crop the image between the hands
-              const fullFrame = captureFrame(video, width, height);
-              const cropCanvas = cropImage(fullFrame, width, height, lastFrameCoordsRef.current);
-              puzzleImageCanvasRef.current = cropCanvas; // Store cropped image
-              puzzleTilesRef.current = generatePuzzleState(COLS, ROWS); // Create shuffled puzzle
-              gameBoardCoordsRef.current = { ...lastFrameCoordsRef.current }; // Store board position
-              setGameState('PLAYING'); // Start the game!
-            }
-          }
-        }
-
-        // Draw the frame guide on screen
-        if (lastFrameCoordsRef.current && validFrame) {
-          const c = lastFrameCoordsRef.current;
-          const sx = (1 - c.maxX) * width;
-          const ex = (1 - c.minX) * width;
-          const sy = c.minY * height;
-          const ey = c.maxY * height;
-          ctx.strokeStyle = '#ccff00'; // Neon green
-          ctx.lineWidth = 4;
-          ctx.strokeRect(sx, sy, ex-sx, ey-sy);
-          ctx.fillStyle = "white";
-          ctx.font = "bold 14px monospace";
-          ctx.fillText("PINCH TO CAPTURE", sx, sy - 8);
-        }
-
-        // Draw hand landmarks on screen (for visual feedback)
-        if (results && results.landmarks) {
-          const drawingUtils = new DrawingUtils(ctx);
-          for (const landmarks of results.landmarks) {
-            ctx.save();
-            ctx.translate(width, 0);
-            ctx.scale(-1, 1);
-            drawingUtils.drawConnectors(landmarks, HandLandmarker.HAND_CONNECTIONS, {
-              color: "#ffffff",
-              lineWidth: 3
+          if (tileIndex >= 0 && tileIndex < TOTAL) {
+            setPinchIndex(tileIndex);
+            setSelected(prev => {
+              if (prev === null) return tileIndex;
+              if (prev !== tileIndex) swapTiles(prev, tileIndex);
+              return null;
             });
-            drawingUtils.drawLandmarks(landmarks, {
-              color: "#ffffff",
-              radius: 3,
-              lineWidth: 1
-            });
-            ctx.restore();
-          }
-        }
-      }
-
-      // ── PLAYING / SOLVED MODE ─────────────────────────────
-      else if ((gameState === 'PLAYING' || gameState === 'SOLVED') && puzzleImageCanvasRef.current && gameBoardCoordsRef.current) {
-        
-        ctx.fillStyle = '#111'; // Dark background
-        ctx.fillRect(0, 0, width, height);
-
-        // Calculate board position on screen
-        const c = gameBoardCoordsRef.current;
-        const boardSX = (1 - c.maxX) * width;
-        const boardSY = c.minY * height;
-        const boardW = ((1 - c.minX) * width) - boardSX;
-        const boardH = (c.maxY * height) - boardSY;
-
-        let hoverIndex = null; // Which tile is being hovered
-        let isPinching = false; // Is the user pinching?
-        let rawPointerX = 0; // Raw cursor X
-        let rawPointerY = 0; // Raw cursor Y
-        let interactingHand = null; // The hand being tracked
-
-        // ── HAND TRACKING FOR PUZZLE ──────────────────────
-        if (results && results.landmarks && results.landmarks.length > 0) {
-          const hand = results.landmarks[0]; // Use first hand
-          interactingHand = hand;
-          const indexTip = hand[8]; // Index finger tip
-          const thumbTip = hand[4]; // Thumb tip
-          // Calculate cursor position (midpoint between index and thumb, mirrored)
-          rawPointerX = (1 - ((indexTip.x + thumbTip.x) / 2)) * width;
-          rawPointerY = ((indexTip.y + thumbTip.y) / 2) * height;
-          const dist = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
-          isPinching = dist < PINCH_THRESHOLD; // Pinch detected!
-
-          // Smooth the cursor movement (reduces jitter)
-          const distMove = Math.hypot(rawPointerX - smoothCursorRef.current.x, rawPointerY - smoothCursorRef.current.y);
-          const alpha = distMove > 100 ? 1 : 0.4; // Responsive to quick movements
-          smoothCursorRef.current.x = smoothCursorRef.current.x * (1 - alpha) + rawPointerX * alpha;
-          smoothCursorRef.current.y = smoothCursorRef.current.y * (1 - alpha) + rawPointerY * alpha;
-        }
-
-        const cursorX = smoothCursorRef.current.x; // Smoothed cursor X
-        const cursorY = smoothCursorRef.current.y; // Smoothed cursor Y
-
-        // Calculate which tile the cursor is over
-        const relX = cursorX - boardSX;
-        const relY = cursorY - boardSY;
-
-        if (relX >= 0 && relX <= boardW && relY >= 0 && relY <= boardH) {
-          const col = Math.floor(relX / (boardW / COLS));
-          const row = Math.floor(relY / (boardH / ROWS));
-          if (col >= 0 && col < COLS && row >= 0 && row < ROWS) {
-            hoverIndex = row * COLS + col; // Tile index under cursor
-          }
-        }
-
-        // ── DRAG AND DROP LOGIC ───────────────────────────
-        if (gameState === 'PLAYING') {
-          if (isPinching) { // User is pinching
-            if (!dragRef.current.isDragging) { // Not already dragging
-              if (hoverIndex !== null) { // Hovering over a tile
-                dragRef.current = { isDragging: true, tileIndex: hoverIndex }; // Start dragging
-              }
-            }
-          } else { // User released the pinch
-            if (dragRef.current.isDragging) { // Was dragging
-              const startIndex = dragRef.current.tileIndex; // Tile picked up
-              const endIndex = hoverIndex; // Tile dropped on
-              if (startIndex !== null && endIndex !== null && startIndex !== endIndex) {
-                // Swap the two tiles
-                const newTiles = [...puzzleTilesRef.current];
-                [newTiles[startIndex], newTiles[endIndex]] = [newTiles[endIndex], newTiles[startIndex]];
-                puzzleTilesRef.current = newTiles;
-                if (checkWinCondition(newTiles)) { // Check if puzzle is solved
-                  setGameState('SOLVED'); // Victory!
-                }
-              }
-              dragRef.current = { isDragging: false, tileIndex: null }; // End drag
-            }
-          }
-        }
-
-        // ── RENDER THE PUZZLE ──────────────────────────────
-        ctx.save();
-        ctx.translate(boardSX, boardSY);
-        renderPuzzleGame(
-          ctx,
-          puzzleImageCanvasRef.current,
-          puzzleTilesRef.current,
-          COLS,
-          ROWS,
-          boardW,
-          boardH,
-          dragRef.current.isDragging && dragRef.current.tileIndex !== null ? {
-            index: dragRef.current.tileIndex,
-            x: relX,
-            y: relY
-          } : null, // Pass drag info
-          hoverIndex // Pass hover info
-        );
-        ctx.strokeStyle = '#ffffff'; // Board border
-        ctx.lineWidth = 4;
-        ctx.strokeRect(0, 0, boardW, boardH);
-        ctx.restore();
-
-        // ── DRAW CURSOR INDICATOR ──────────────────────────
-        if (results && results.landmarks && results.landmarks.length > 0) {
-          ctx.beginPath();
-          ctx.arc(cursorX, cursorY, 10, 0, Math.PI * 2);
-          if (dragRef.current.isDragging) {
-            ctx.fillStyle = '#ccff00'; // Green circle when dragging
-            ctx.fill();
-          } else {
-            ctx.strokeStyle = '#ccff00'; // Green ring when not dragging
-            ctx.lineWidth = 2;
-            ctx.stroke();
-          }
-        }
-
-        // ── FIST DETECTION FOR RESET ──────────────────────
-        let isFist = false;
-        if (interactingHand) {
-          const wrist = interactingHand[0]; // Wrist landmark
-          const tips = [8, 12, 16, 20]; // Finger tips
-          const pips = [6, 10, 14, 18]; // Finger middle joints
-          // Check if fingers are curled (tip closer to wrist than middle joint)
-          const closedFingers = tips.filter((tipIdx, i) => {
-            const tip = interactingHand[tipIdx];
-            const pip = interactingHand[pips[i]];
-            const dTip = Math.hypot(tip.x - wrist.x, tip.y - wrist.y);
-            const dPip = Math.hypot(pip.x - wrist.x, pip.y - wrist.y);
-            return dTip < dPip; // Tip is closer to wrist = finger is curled
-          });
-          isFist = closedFingers.length === 4; // All 4 fingers curled = fist
-        }
-
-        // ── RESET PROGRESS INDICATOR ──────────────────────
-        if (isFist && gameState === 'PLAYING') {
-          if (!fistHoldStartRef.current) {
-            fistHoldStartRef.current = performance.now(); // Start timer
-          }
-          const elapsed = performance.now() - fistHoldStartRef.current; // Time fist has been held
-          const progress = Math.min(elapsed / RESET_DWELL_MS, 1); // Progress (0-1)
-          
-          // Draw circular progress indicator
-          const cx = width / 2;
-          const cy = height / 2;
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(cx, cy, 50, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(cx, cy, 50, -Math.PI / 2, (-Math.PI / 2) + (Math.PI * 2 * progress));
-          ctx.strokeStyle = '#ccff00'; // Neon green
-          ctx.lineWidth = 6;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-          ctx.fillStyle = "white";
-          ctx.font = "bold 14px monospace";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("RESETTING", cx, cy - 5);
-          ctx.font = "10px monospace";
-          ctx.fillText("Hold Fist", cx, cy + 10);
-          ctx.restore();
-          
-          if (elapsed > RESET_DWELL_MS) {
-            resetGame(); // Reset after 1.5 seconds
+            pinchCooldown = 8;
           }
         } else {
-          fistHoldStartRef.current = null; // Reset timer if fist is released
+          setPinchIndex(null);
         }
+
+        if (pinchCooldown > 0) pinchCooldown--;
+      } else {
+        setPinchIndex(null);
       }
     }
 
-    // ── REQUEST NEXT FRAME ─────────────────────────────────
-    if (requestRef.current !== null) {
-      cancelAnimationFrame(requestRef.current); // Cancel old frame request
-    }
-    requestRef.current = requestAnimationFrame(renderLoop); // Request next frame
-  }, [cameraReady, modelLoaded, gameState, renderPuzzleGame]); // Re-run when these change
+    animFrameRef.current = requestAnimationFrame(detect);
+    return () => cancelAnimationFrame(animFrameRef.current);
+  }, [aiReady, mode, swapTiles]);
 
-  // ── START RENDER LOOP ──────────────────────────────────────
-  useEffect(() => {
-    requestRef.current = requestAnimationFrame(renderLoop);
-    return () => { if (requestRef.current) cancelAnimationFrame(requestRef.current); };
-  }, [renderLoop]);
-
-  // ── UI RENDER ──────────────────────────────────────────────
+  // ── RENDER ───────────────────────────────────────────────────────────────────
   return (
-    <div className="relative w-full h-full bg-black overflow-hidden rounded-xl">
-      {/* Hidden video element for camera feed */}
-      <video ref={videoRef} className="hidden" style={{ display: 'none' }} playsInline muted autoPlay />
-      
-      {/* Main canvas for rendering */}
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full object-cover mx-auto" />
+    <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-4 font-mono">
 
-      {/* ── BRAND / HEADER ────────────────────────────────── */}
-      <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-none anim-slide-down">
-        <div className="glass-soft rounded-full px-4 py-1.5 flex items-center gap-1.5">
-          <span className="text-[10px] sm:text-xs font-bold tracking-[0.18em] uppercase text-white">AI Puzzle</span>
-          <span className="text-[10px] sm:text-xs font-bold tracking-[0.18em] uppercase text-[#ccff00]">by y3shiri</span>
-        </div>
+      {/* ── HEADER ── */}
+      <div className="mb-6 text-center">
+        <h1 className="text-2xl sm:text-3xl font-black tracking-[0.15em] uppercase text-white">
+          AI PUZZLE
+        </h1>
+        <span className="text-[10px] sm:text-xs font-bold tracking-[0.18em] uppercase text-[#ff69b4]">
+          by Mayouch 🌸
+        </span>
+        <p className="text-zinc-500 text-[10px] mt-1 tracking-widest uppercase">
+          Hand gesture controlled · MediaPipe AI
+        </p>
       </div>
 
-      {/* ── TIMER ───────────────────────────────────────────── */}
-      {gameState === 'PLAYING' && (
-        <div className="absolute top-4 left-4 z-30 flex items-center gap-2 glass-soft px-4 py-2 rounded-full anim-slide-down">
-          <Timer className="w-4 h-4 text-[#ccff00]" />
-          <span className="font-mono text-lg font-bold tracking-wider text-white">{formatTime(timeElapsed)}</span>
-        </div>
+      {/* ── UPLOAD MODE ── */}
+      {mode === 'upload' && (
+        <label className="cursor-pointer border-2 border-dashed border-zinc-700 hover:border-[#ccff00] transition-colors rounded-xl p-10 flex flex-col items-center gap-3">
+          <span className="text-4xl">🖼️</span>
+          <span className="text-zinc-400 text-sm tracking-widest uppercase">Upload an image</span>
+          <span className="text-zinc-600 text-[10px]">jpg · png · webp</span>
+          <input type="file" accept="image/*" className="hidden" onChange={handleImage} />
+        </label>
       )}
 
-      {/* ── INSTRUCTIONS ──────────────────────────────────── */}
-      <div className="absolute top-16 right-4 z-20 flex flex-col items-end gap-2 pointer-events-none">
-        <div className="text-[10px] text-white/80 glass-soft p-3 rounded-xl text-right anim-fade">
-          {gameState === 'SCANNING' && (
-            <>
-              <p className="font-bold text-[#ccff00] mb-1">PHASE 1: CAPTURE</p>
-              <p>1. Form a frame with two hands</p>
-              <p>2. Pinch both hands to SNAP</p>
-            </>
-          )}
-          {gameState === 'PLAYING' && (
-            <>
-              <p className="font-bold text-[#ccff00] mb-1">PHASE 2: SOLVE</p>
-              <p>1. Pinch to Pick Up</p>
-              <p>2. Drag & Drop to Swap</p>
-              <p className="text-[#ccff00] mt-2">Hold Fist to Reset</p>
-            </>
-          )}
-          {gameState === 'SOLVED' && (
-            <p className="font-bold text-[#ccff00]">PUZZLE SOLVED!</p>
-          )}
-        </div>
-      </div>
+      {/* ── GAME MODE ── */}
+      {mode === 'game' && image && (
+        <div className="flex flex-col lg:flex-row gap-6 items-start w-full max-w-4xl">
 
-      {/* ── SOLVED MODAL ───────────────────────────────────── */}
-      {gameState === 'SOLVED' && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center z-30 glass-overlay anim-fade">
-          <div className="glass anim-pop rounded-3xl px-10 py-10 flex flex-col items-center w-[88%] max-w-sm">
-            <div className="relative mb-5">
-              <div className="absolute inset-0 blur-2xl bg-[#ccff00]/30 rounded-full" />
-              <Trophy className="relative w-20 h-20 text-[#ccff00] drop-shadow-lg" />
+          {/* ── PUZZLE GRID ── */}
+          <div className="flex flex-col gap-3 items-center">
+            {/* Stats bar */}
+            <div className="flex gap-6 text-xs tracking-widest uppercase text-zinc-400">
+              <span>Moves: <span className="text-white font-bold">{moves}</span></span>
+              <span>Time: <span className="text-[#ccff00] font-bold">{formatTime(time)}</span></span>
             </div>
-            <h2 className="text-3xl font-bold tracking-wide text-white mb-1">COMPLETE!</h2>
-            <p className="text-zinc-400 text-[11px] uppercase tracking-[0.2em] mb-5">Puzzle solved</p>
-            <div className="glass-soft rounded-2xl px-6 py-3 flex items-center gap-2 mb-8">
-              <Timer className="w-5 h-5 text-[#ccff00]" />
-              <span className="text-2xl font-mono font-bold text-white">{formatTime(timeElapsed)}</span>
+
+            {/* Grid */}
+            <div
+              className="grid gap-1 relative"
+              style={{ gridTemplateColumns: `repeat(${GRID}, 1fr)` }}
+            >
+              {Array.from({ length: TOTAL }, (_, gridIndex) => {
+                const tile = tiles.find(t => t.currentIndex === gridIndex);
+                if (!tile) return null;
+                const col = tile.correctIndex % GRID;
+                const row = Math.floor(tile.correctIndex / GRID);
+                const isSelected = selected === gridIndex;
+                const isPinched = pinchIndex === gridIndex;
+
+                return (
+                  <div
+                    key={tile.id}
+                    onClick={() => handleTileClick(gridIndex)}
+                    className={`w-24 h-24 sm:w-28 sm:h-28 overflow-hidden cursor-pointer rounded-md transition-all duration-150
+                      ${isSelected ? 'ring-4 ring-[#ccff00] scale-105 z-10' : ''}
+                      ${isPinched ? 'ring-4 ring-[#ff0099] scale-105 z-10' : ''}
+                      ${!isSelected && !isPinched ? 'ring-1 ring-zinc-700 hover:ring-zinc-400' : ''}
+                    `}
+                  >
+                    <div
+                      className="w-full h-full"
+                      style={{
+                        backgroundImage: `url(${image})`,
+                        backgroundSize: `${GRID * 100}%`,
+                        backgroundPosition: `${(col / (GRID - 1)) * 100}% ${(row / (GRID - 1)) * 100}%`,
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
-            <div className="flex flex-col gap-3 w-full">
+
+            {/* Buttons */}
+            <div className="flex gap-3 mt-1">
               <button
-                onClick={resetGame}
-                className="bg-[#ccff00] hover:bg-[#b3e600] text-black font-bold py-3 px-8 rounded-full flex items-center justify-center gap-2 transition-transform hover:scale-[1.03] accent-glow pointer-events-auto cursor-pointer"
+                onClick={initTiles}
+                className="text-[10px] tracking-widest uppercase px-4 py-2 border border-zinc-700 hover:border-[#ccff00] hover:text-[#ccff00] transition-colors rounded"
               >
-                <RotateCw size={18} /> Play Again
+                Shuffle
               </button>
+              <button
+                onClick={() => { setMode('upload'); setImage(null); setTimerActive(false); }}
+                className="text-[10px] tracking-widest uppercase px-4 py-2 border border-zinc-700 hover:border-zinc-400 transition-colors rounded"
+              >
+                New image
+              </button>
+            </div>
+          </div>
+
+          {/* ── WEBCAM PANEL ── */}
+          <div className="flex flex-col gap-2 items-center">
+            <p className="text-[10px] tracking-widest uppercase text-zinc-500">
+              {aiReady ? '🟢 Hand AI active' : '⏳ Loading AI...'}
+            </p>
+            <div className="relative rounded-xl overflow-hidden border border-zinc-800" style={{ width: 260, height: 195 }}>
+              <video
+                ref={videoRef}
+                className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                playsInline
+                muted
+              />
+              <canvas
+                ref={canvasRef}
+                className="absolute inset-0 w-full h-full scale-x-[-1]"
+              />
+            </div>
+            <p className="text-zinc-600 text-[9px] tracking-widest uppercase text-center max-w-[260px]">
+              Pinch fingers to select & swap tiles
+            </p>
+
+            {/* Preview */}
+            <div className="mt-2">
+              <p className="text-[9px] tracking-widest uppercase text-zinc-600 mb-1 text-center">Reference</p>
+              <img src={image} className="w-24 h-24 object-cover rounded-md opacity-60 border border-zinc-800" />
             </div>
           </div>
         </div>
       )}
 
-      {/* ── RESET BUTTON ───────────────────────────────────── */}
-      {gameState === 'PLAYING' && (
-        <button
-          onClick={resetGame}
-          className="absolute bottom-6 left-6 z-20 glass-soft hover:bg-white/10 text-white p-3 rounded-full transition-colors pointer-events-auto cursor-pointer"
-          title="Reset Game"
-        >
-          <RotateCcw size={20} />
-        </button>
-      )}
-
-      {/* ── GESTURE HINT ───────────────────────────────────── */}
-      {gameState === 'PLAYING' && (
-        <div className="absolute bottom-6 right-6 z-10 flex items-center gap-2 text-white/80 text-xs pointer-events-none glass-soft px-3 py-1.5 rounded-full">
-          <Hand className="w-4 h-4 text-[#ccff00]" />
-          <span>Use Index+Thumb Pinch</span>
+      {/* ── SOLVED MODAL ── */}
+      {solved && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50">
+          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl p-8 flex flex-col items-center gap-4 max-w-xs w-full mx-4">
+            <div className="text-5xl">🎉</div>
+            <h2 className="text-3xl font-bold tracking-wide text-white mb-1">BRAVO MAYOUCH!</h2>
+            <p className="text-zinc-400 text-[11px] uppercase tracking-[0.2em] mb-5">AI Puzzle by Mayouch</p>
+            <div className="flex gap-6 text-sm text-zinc-300">
+              <span>Moves: <span className="text-[#ccff00] font-bold">{moves}</span></span>
+              <span>Time: <span className="text-[#ccff00] font-bold">{formatTime(time)}</span></span>
+            </div>
+            <button
+              onClick={initTiles}
+              className="mt-4 px-6 py-2 bg-[#ccff00] text-black font-bold text-xs tracking-widest uppercase rounded-lg hover:bg-[#b8e600] transition-colors"
+            >
+              Play Again
+            </button>
+            <button
+              onClick={() => { setMode('upload'); setImage(null); setSolved(false); }}
+              className="px-6 py-2 border border-zinc-700 text-zinc-400 text-xs tracking-widest uppercase rounded-lg hover:border-zinc-400 transition-colors"
+            >
+              New Image
+            </button>
+          </div>
         </div>
       )}
 
-      {/* ── LOADING STATES ─────────────────────────────────── */}
-      {!cameraReady && !error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center glass-overlay text-white z-20">
-          <Loader2 className="w-10 h-10 animate-spin text-[#ccff00] mb-4" />
-          <p className="text-sm tracking-wider uppercase">Initializing Camera...</p>
-        </div>
-      )}
-      {cameraReady && !modelLoaded && !error && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 glass-soft px-3 py-1.5 rounded-full anim-fade">
-          <Loader2 className="w-3 h-3 animate-spin text-[#ccff00]" />
-          <span className="text-[10px] uppercase tracking-wide text-[#ccff00]">Loading AI...</span>
-        </div>
-      )}
-      {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center glass-overlay text-red-400 z-30 p-4 text-center">
-          <p className="font-bold">Error</p>
-          <p className="text-sm">{error}</p>
-        </div>
-      )}
+      {/* ── FOOTER ── */}
+      <p className="mt-8 text-zinc-700 text-[9px] tracking-widest uppercase">
+        Built with ❤️ by May Jomni · ENSTAB 🇹🇳
+      </p>
     </div>
   );
 }
-
-export default App;
